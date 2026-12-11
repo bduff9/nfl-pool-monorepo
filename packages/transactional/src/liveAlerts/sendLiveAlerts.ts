@@ -7,7 +7,6 @@ import type { LiveAlert } from "./types";
 
 const SEND_CONCURRENCY = 10;
 const UUID_LAYOUT = [8, 4, 4, 4, 12] as const;
-const MYSQL_DUPLICATE_ENTRY = "ER_DUP_ENTRY";
 
 export type SendResult = { failed: number; sent: number; skipped: number };
 
@@ -28,33 +27,26 @@ export const getAlertId = (alert: Pick<LiveAlert, "key" | "type" | "userId">): s
   }).join("-");
 };
 
-const isDuplicateEntry = (error: unknown): boolean =>
-  typeof error === "object" && error !== null && "code" in error && error.code === MYSQL_DUPLICATE_ENTRY;
-
 /**
  * Records the alert in the Emails log before it is sent. Returns false when the alert was already recorded, in
- * which case it must not be sent again; any other database error is thrown so the alert is retried next run.
+ * which case it must not be sent again; any database error is thrown so the alert is retried next run.
+ *
+ * INSERT IGNORE skips an existing row without raising a duplicate-key error, so the repeat attempts that are
+ * expected here are not logged as errors by the shared Kysely logger. A skipped row reports zero affected rows.
  */
 const claimAlert = async (alert: LiveAlert): Promise<boolean> => {
-  try {
-    await db
-      .insertInto("Emails")
-      .values({
-        EmailCreatedAt: new Date(),
-        EmailID: getAlertId(alert),
-        EmailTo: String(alert.userId),
-        EmailType: "liveGameAlert",
-      })
-      .executeTakeFirstOrThrow();
+  const { numInsertedOrUpdatedRows } = await db
+    .insertInto("Emails")
+    .values({
+      EmailCreatedAt: new Date(),
+      EmailID: getAlertId(alert),
+      EmailTo: String(alert.userId),
+      EmailType: "liveGameAlert",
+    })
+    .ignore()
+    .executeTakeFirstOrThrow();
 
-    return true;
-  } catch (error) {
-    if (isDuplicateEntry(error)) {
-      return false;
-    }
-
-    throw error;
-  }
+  return Number(numInsertedOrUpdatedRows ?? 0) > 0;
 };
 
 const sendOne = async (alert: LiveAlert): Promise<keyof SendResult> => {

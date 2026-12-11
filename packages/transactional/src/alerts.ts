@@ -28,7 +28,14 @@ const getWeekNotifications = (type: WeekNotificationType) =>
     .where("u.UserCommunicationsOptedOut", "=", 0)
     .where("u.UserDoneRegistering", "=", 1)
     .where("n.NotificationType", "=", type)
-    .where((eb) => eb.or([eb("n.NotificationEmail", "=", 1), eb("n.NotificationSMS", "=", 1)]))
+    // Push must be part of this filter too, otherwise a user who enabled only push is never selected
+    .where((eb) =>
+      eb.or([
+        eb("n.NotificationEmail", "=", 1),
+        eb("n.NotificationSMS", "=", 1),
+        eb("n.NotificationPushNotification", "=", 1),
+      ]),
+    )
     .execute();
 
 type WeekNotificationRow = Awaited<ReturnType<typeof getWeekNotifications>>[number];

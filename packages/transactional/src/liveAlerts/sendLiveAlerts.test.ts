@@ -24,7 +24,9 @@ const alert = (overrides: Partial<LiveAlert> = {}): LiveAlert => ({
   ...overrides,
 });
 
-const duplicateEntry = Object.assign(new Error("Duplicate entry"), { code: "ER_DUP_ENTRY", errno: 1062 });
+// INSERT IGNORE reports a skipped duplicate as zero affected rows instead of throwing
+const inserted = { insertId: undefined, numInsertedOrUpdatedRows: 1n };
+const ignored = { insertId: undefined, numInsertedOrUpdatedRows: 0n };
 
 describe("getAlertId", () => {
   it("is a stable 36 character UUID-shaped id that differs by type, key and user", async () => {
@@ -42,6 +44,8 @@ describe("getAlertId", () => {
 describe("sendLiveAlerts", () => {
   beforeEach(() => {
     mockDb = createMockDb();
+    // createMockDb has no ignore(), so add it to the chain for this file only
+    Object.assign(mockDb, { ignore: vi.fn(() => mockDb) });
     sendPushNotification.mockReset().mockResolvedValue(undefined);
     vi.spyOn(console, "error").mockImplementation(() => undefined);
   });
@@ -52,7 +56,7 @@ describe("sendLiveAlerts", () => {
     mockDb.executeTakeFirstOrThrow.mockImplementation(() => {
       order.push("claim");
 
-      return Promise.resolve({});
+      return Promise.resolve(inserted);
     });
     sendPushNotification.mockImplementation(() => {
       order.push("send");
@@ -66,6 +70,7 @@ describe("sendLiveAlerts", () => {
     expect(result).toEqual({ failed: 0, sent: 1, skipped: 0 });
     expect(order).toEqual(["claim", "send"]);
     expect(mockDb.insertInto).toHaveBeenCalledWith("Emails");
+    expect((mockDb as unknown as { ignore: ReturnType<typeof vi.fn> }).ignore).toHaveBeenCalledTimes(1);
     expect(mockDb.values).toHaveBeenCalledWith(
       expect.objectContaining({ EmailID: getAlertId(alert()), EmailTo: "1", EmailType: "liveGameAlert" }),
     );
@@ -79,7 +84,7 @@ describe("sendLiveAlerts", () => {
   });
 
   it("does not send an alert that was already recorded", async () => {
-    mockDb.executeTakeFirstOrThrow.mockRejectedValue(duplicateEntry);
+    mockDb.executeTakeFirstOrThrow.mockResolvedValue(ignored);
 
     const { sendLiveAlerts } = await import("./sendLiveAlerts");
     const result = await sendLiveAlerts([alert(), alert({ userId: 2 })]);
@@ -100,7 +105,7 @@ describe("sendLiveAlerts", () => {
   });
 
   it("keeps going after one alert fails and handles more alerts than one batch", async () => {
-    mockDb.executeTakeFirstOrThrow.mockRejectedValueOnce(new Error("boom")).mockResolvedValue({});
+    mockDb.executeTakeFirstOrThrow.mockRejectedValueOnce(new Error("boom")).mockResolvedValue(inserted);
 
     const { sendLiveAlerts } = await import("./sendLiveAlerts");
     const alerts = Array.from({ length: 25 }, (_, index) => alert({ userId: index + 1 }));

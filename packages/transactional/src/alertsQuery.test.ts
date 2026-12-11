@@ -86,6 +86,37 @@ describe("week notification queries and logging", () => {
   });
 
   it.each([
+    ["week ended", sendWeekEndedNotifications, sendWeekEndedPushNotification],
+    ["week started", sendWeekStartedNotifications, sendWeekStartedPushNotification],
+  ])("selects users who enabled only push for %s and sends only the push", async (_name, send, sendPush) => {
+    const pushOnlyUser = { ...USER, NotificationEmail: 0, NotificationSMS: 0 };
+
+    mockDb.execute.mockResolvedValueOnce([pushOnlyUser]);
+    await send(5);
+
+    // Run the channel filter against a fake expression builder to see which channels it accepts
+    const channelFilter = mockDb.where.mock.calls
+      .map(([arg]) => arg)
+      .find((arg): arg is (eb: unknown) => unknown => typeof arg === "function");
+    const eb = Object.assign((column: string, operator: string, value: number) => `${column} ${operator} ${value}`, {
+      or: (conditions: string[]) => conditions,
+    });
+
+    expect(channelFilter?.(eb)).toEqual(
+      expect.arrayContaining([
+        "n.NotificationPushNotification = 1",
+        "n.NotificationEmail = 1",
+        "n.NotificationSMS = 1",
+      ]),
+    );
+    expect(sendPush).toHaveBeenCalledTimes(1);
+    expect(sendWeekEndedEmail).not.toHaveBeenCalled();
+    expect(sendWeekStartedEmail).not.toHaveBeenCalled();
+    expect(sendWeekEndedSMS).not.toHaveBeenCalled();
+    expect(sendWeekStartedSMS).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ["week ended", sendWeekEndedNotifications, sendWeekEndedEmail],
     ["week started", sendWeekStartedNotifications, sendWeekStartedEmail],
   ])("logs a failed %s send and carries on", async (_name, send, sendEmail) => {
