@@ -34,9 +34,11 @@ import { WeekLink } from "@/components/WeekLink/WeekLink";
 import { requireRegistered } from "@/lib/auth";
 import { getHeadToHead } from "@/server/loaders/headToHead";
 import { requireUser } from "@/server/loaders/sessions";
+import { getMyTiebreaker } from "@/server/loaders/tiebreaker";
 import { getSelectedWeekFromParams } from "@/server/loaders/week";
 import { getWeeklyRankings } from "@/server/loaders/weeklyMv";
 
+import { getHeadToHeadAccess } from "./headToHeadAccess";
 import HeadToHeadLoading from "./loading";
 
 const TITLE = "Head-to-Head";
@@ -186,12 +188,17 @@ const HeadToHeadPageBody: FC<HeadToHeadPageBodyProps> = async ({ searchParams })
     getSelectedWeekFromParams(searchParams),
     requireUser(),
   ]);
-  const users = await getWeeklyRankings(selectedWeek);
+  const [users, tiebreaker] = await Promise.all([getWeeklyRankings(selectedWeek), getMyTiebreaker(selectedWeek)]);
+  const access = getHeadToHeadAccess(tiebreaker?.TiebreakerHasSubmitted === 1, users.length, selectedWeek);
+
+  if (access.type === "redirect") {
+    return redirect(access.to);
+  }
 
   const userAID = parseUserIDParam(params.a) ?? user.id;
   const userBID = parseUserIDParam(params.b) ?? users.find((ranking) => ranking.UserID !== userAID)?.UserID;
 
-  if (!userAID || !userBID) {
+  if (access.type === "not-ready" || !userAID || !userBID) {
     return (
       <WeekTransition key={selectedWeek}>
         <NotReadyState selectedWeek={selectedWeek} />
