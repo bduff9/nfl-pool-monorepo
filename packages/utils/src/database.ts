@@ -1,6 +1,14 @@
 import mysql from "mysql2";
 import type { ConnectionOptions } from "mysqldump";
 
+/**
+ * Encrypts every MySQL connection without authenticating the server. The server presents MySQL's
+ * auto-generated, self-signed certificate, so `rejectUnauthorized: true` fails the handshake. This stops
+ * passive eavesdropping but not an active man-in-the-middle; verifying the server requires pinning the
+ * server's CA certificate and then enabling `rejectUnauthorized`.
+ */
+export const DB_SSL_OPTIONS = { rejectUnauthorized: false } as const;
+
 export const parseDbUrl = (dbUrl: string): ConnectionOptions => {
   let url: URL;
 
@@ -22,7 +30,7 @@ export const parseDbUrl = (dbUrl: string): ConnectionOptions => {
     throw new Error("Invalid database URL");
   }
 
-  return { database, host: url.hostname, password, port: Number(url.port) || 3306, user } as const;
+  return { database, host: url.hostname, password, port: Number(url.port) || 3306, ssl: DB_SSL_OPTIONS, user } as const;
 };
 
 export const getBackupName = (): string => {

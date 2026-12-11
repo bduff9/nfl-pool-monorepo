@@ -1,3 +1,4 @@
+import { DB_SSL_OPTIONS } from "@nfl-pool-monorepo/utils/database";
 import { Kysely, MysqlDialect } from "kysely";
 import { createPool } from "mysql2";
 
@@ -11,6 +12,7 @@ export const db = new Kysely<DB>({
       // firewalls drop idle sockets, which surfaces as ECONNRESET on the next query).
       enableKeepAlive: true,
       maxIdle: 5,
+      ssl: DB_SSL_OPTIONS,
       timezone: "Z",
       uri: process.env.DATABASE_URL ?? "",
     }),

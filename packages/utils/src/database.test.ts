@@ -11,6 +11,7 @@ describe("parseDbUrl", () => {
       host: "localhost",
       password: "secret",
       port: 3306,
+      ssl: { rejectUnauthorized: false },
       user: "admin",
     });
   });
