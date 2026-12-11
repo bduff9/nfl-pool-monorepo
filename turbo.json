@@ -49,7 +49,8 @@
       "dependsOn": ["^topo"]
     },
     "freerange": {
-      "cache": true
+      "cache": true,
+      "dependsOn": ["typecheck"]
     },
     "knip": {
       "cache": true

@@ -1,5 +1,5 @@
 import { createMockDb, type MockDb } from "@nfl-pool-monorepo/db/src/test-utils/mockDb";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 let mockDb: MockDb;
 
@@ -24,6 +24,13 @@ vi.mock("@nfl-pool-monorepo/db/src/mutations/team", () => ({ updateTeamByeWeeks 
 vi.mock("./invalidGamesEmail", () => ({ sendInvalidGamesEmail }));
 
 describe("healPicks", () => {
+  // The first import of ./healing compiles its whole module graph, which can take longer than the
+  // 5-second test timeout when every package's checks run at once. Paying that cost here keeps it
+  // out of the first test.
+  beforeAll(async () => {
+    await import("./healing");
+  }, 60_000);
+
   beforeEach(() => {
     mockDb = createMockDb();
     mockDb.executeTakeFirstOrThrow.mockResolvedValue({ numUpdatedRows: 1n });
