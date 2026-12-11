@@ -11,6 +11,11 @@ export type EspnCompetitor = {
 
 export type EspnGame = {
   away: EspnCompetitor;
+  /**
+   * ESPN's own completion flag. True only when ESPN says the game is complete and the state is "post", because
+   * ESPN also uses "post" for postponed and cancelled games.
+   */
+  completed: boolean;
   eventId: string;
   home: EspnCompetitor;
   period: number;
@@ -46,7 +51,7 @@ const competitorSchema = type({
 const eventSchema = type({
   competitions: type({
     competitors: competitorSchema.array(),
-    status: { "period?": "number", type: { state: "string" } },
+    status: { "period?": "number", type: { "completed?": "boolean", state: "string" } },
   }).array(),
   id: "string",
 });
@@ -104,6 +109,7 @@ const toLiveGame = (event: unknown): EspnGame | null => {
 
   return {
     away: toCompetitor(away),
+    completed: state === "post" && competition?.status.type.completed === true,
     eventId: parsed.id,
     home: toCompetitor(home),
     period: competition?.status.period ?? 0,

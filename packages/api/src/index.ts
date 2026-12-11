@@ -19,7 +19,13 @@ import { getSystemYear } from "@nfl-pool-monorepo/db/src/queries/systemValue";
 import { type } from "arktype";
 
 import { fetchWithRetry } from "./fetchWithRetry";
-import { type ApiMatchup, EntireSeasonResponseSchema, type NFLWeekArray, SingleWeekResponseSchema } from "./validation";
+import {
+  type ApiMatchup,
+  EntireSeasonResponseSchema,
+  MatchupSchema,
+  type NFLWeekArray,
+  SingleWeekEnvelopeSchema,
+} from "./validation";
 
 const callApi = async (year: number, week?: number): Promise<[string, unknown]> => {
   let url = `${process.env.API_HOST}/fflnetdynamic${year}/nfl_sched.json`;
@@ -111,7 +117,7 @@ export const getSingleWeekFromApi = async (week: number, year?: number): Promise
 
   try {
     const [url, response] = await callApi(year, week);
-    const result = SingleWeekResponseSchema(response);
+    const result = SingleWeekEnvelopeSchema(response);
 
     if (result instanceof type.errors) {
       console.error("API returned invalid data for week", {
@@ -123,12 +129,38 @@ export const getSingleWeekFromApi = async (week: number, year?: number): Promise
       return [];
     }
 
+    // Each matchup is validated on its own so one game the schema rejects cannot freeze the updates for the whole
+    // slate. This is only safe for the live path: the entire-season fetch feeds schedule healing, where a silently
+    // missing game could be mistaken for a schedule change, so it stays all-or-nothing.
+    const matchups: Array<ApiMatchup> = [];
+
+    for (const [matchupIndex, matchup] of result.nflSchedule.matchup.entries()) {
+      const validated = MatchupSchema(matchup);
+
+      if (validated instanceof type.errors) {
+        console.error("API returned an invalid matchup for week, skipping it", {
+          error: validated.summary,
+          matchupIndex,
+          week,
+          year,
+        });
+
+        continue;
+      }
+
+      matchups.push(validated);
+    }
+
+    if (matchups.length === 0 && result.nflSchedule.matchup.length > 0) {
+      return [];
+    }
+
     try {
       await db
         .insertInto("ApiCalls")
         .values({
           ApiCallDate: new Date(),
-          ApiCallResponse: JSON.stringify(result),
+          ApiCallResponse: JSON.stringify({ ...result, nflSchedule: { ...result.nflSchedule, matchup: matchups } }),
           ApiCallUrl: url,
           ApiCallWeek: week,
           ApiCallYear: year,
@@ -142,7 +174,7 @@ export const getSingleWeekFromApi = async (week: number, year?: number): Promise
       });
     }
 
-    return result.nflSchedule.matchup;
+    return matchups;
   } catch (error) {
     console.error("Unexpected error when trying to call API for week", {
       error,

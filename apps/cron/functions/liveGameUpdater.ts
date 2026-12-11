@@ -1,7 +1,10 @@
 import { getSingleWeekFromApi } from "@nfl-pool-monorepo/api/src";
+import { fetchEspnLiveGames } from "@nfl-pool-monorepo/api/src/espn/fetch";
+import type { EspnGame } from "@nfl-pool-monorepo/api/src/espn/parse";
 import { updateDBGame, updateSpreads } from "@nfl-pool-monorepo/api/src/mutations/game";
 import { getArticlesForWeek } from "@nfl-pool-monorepo/api/src/newsArticles";
 import { lockLatePaymentUsers } from "@nfl-pool-monorepo/api/src/payment";
+import { needsSecondSource, toSecondSource } from "@nfl-pool-monorepo/api/src/secondSource";
 import { parseTeamsFromApi } from "@nfl-pool-monorepo/api/src/utils";
 import {
   updateBestPlacementOverall,
@@ -57,6 +60,34 @@ const finalizeWeekIfNeeded = async (week: number): Promise<void> => {
   console.log(`Week ${week} finalized!`);
 };
 
+/**
+ * The standings (weekly, overall and survivor views, best placements) used to be refreshed only at the end of
+ * the invocation that saw a game flip to Final, so a run that died after the game row was written left them stale
+ * until another game finished. For the last game of a week the next run would then finalize it, paying out and
+ * emailing from stale standings. A durable flag, set when a game flips to Final and cleared only after all the
+ * updates succeed, makes the refresh retriable, and it runs before every finalize so a week is never finalized on
+ * stale standings.
+ */
+const refreshStandingsIfNeeded = async (week: number): Promise<void> => {
+  const staleFlag = `StandingsStale-${await getSystemYear()}-${week}`;
+
+  if (!(await hasSystemValue(staleFlag))) {
+    return;
+  }
+
+  await updateWeeklyMV(week);
+  await updateOverallMV(week);
+  await updateSurvivorMV(week);
+  await updateBestPlacementWeekly(week);
+  await updateBestPlacementOverall(week);
+  await setSystemValue(staleFlag, "0");
+};
+
+const refreshStandingsAndFinalizeWeek = async (week: number): Promise<void> => {
+  await refreshStandingsIfNeeded(week);
+  await finalizeWeekIfNeeded(week);
+};
+
 // fallow-ignore-next-line complexity -- per-game orchestration hub; the notification sends mirror the existing week-started pattern
 export const handler: Handler<never, void> = async (_event, _context) => {
   const timeStamp = new Date().toISOString();
@@ -69,24 +100,35 @@ export const handler: Handler<never, void> = async (_event, _context) => {
   if (!needUpdates) {
     console.log("No games need to be updated, exiting...");
 
-    await finalizeWeekIfNeeded(currentWeek);
+    await refreshStandingsAndFinalizeWeek(currentWeek);
 
     return;
   }
 
   const games = await getSingleWeekFromApi(currentWeek);
   const now = new Date();
-  let needMVsUpdated = false;
 
   if (games.length === 0) {
     console.log("No games found from API, check earlier errors in loading them.  Exiting...");
 
-    await finalizeWeekIfNeeded(currentWeek);
+    await refreshStandingsAndFinalizeWeek(currentWeek);
 
     return;
   }
 
   const teams = await getTeamsFromDB();
+  // ESPN is only a second witness for what the feed says, so it is fetched at most once per run, and only when
+  // some game needs it. Any failure resolves to null: ESPN being down must never fail the run.
+  let espnGames: Promise<EspnGame[] | null> | undefined;
+  const getEspnGames = (): Promise<EspnGame[] | null> => {
+    espnGames ??= fetchEspnLiveGames().catch((error: unknown) => {
+      console.error("Failed to load ESPN games for the second source, continuing without it", { error });
+
+      return null;
+    });
+
+    return espnGames;
+  };
 
   for (const game of games) {
     try {
@@ -120,23 +162,29 @@ export const handler: Handler<never, void> = async (_event, _context) => {
         if (dbGame.GameNumber === 1) {
           const startedFlag = `Started-${await getSystemYear()}-${currentWeek}`;
 
-          // Set the flag before sending so an overlapping run can't double-send
-          // week-start notifications.
           if (!(await hasSystemValue(startedFlag))) {
+            // The database work goes first because it is safe to repeat (a second run finds the same players,
+            // rewrites the same deletions and returns the same ids), so a run that dies here is simply redone.
+            // The flag is still set before any message is sent so a repeated or overlapping run cannot send
+            // the notifications twice.
+            const eliminatedUserIDs = await markEmptySurvivorPicksAsDead(currentWeek);
+            await updateSurvivorMV(currentWeek);
             await setSystemValue(startedFlag, "1");
             await sendWeekStartedNotifications(currentWeek);
-            const eliminatedUserIDs = await markEmptySurvivorPicksAsDead(currentWeek);
             await sendSurvivorEliminatedNotifications(currentWeek, eliminatedUserIDs);
-            await updateSurvivorMV(currentWeek);
           }
         }
       }
 
-      const { eliminatedUserIDs, ...updatedGame } = await updateDBGame(game, dbGame);
+      const secondSource = needsSecondSource(game, dbGame, now)
+        ? toSecondSource(await getEspnGames(), homeTeam.id, visitingTeam.id)
+        : undefined;
+      const { eliminatedUserIDs, ...updatedGame } = await updateDBGame(game, dbGame, secondSource);
       dbGame = updatedGame;
 
       if (dbGame.GameStatus === "Final" && oldStatus !== dbGame.GameStatus) {
-        needMVsUpdated = true;
+        // Set before anything else so a run that dies after this point still gets its standings refreshed
+        await setSystemValue(`StandingsStale-${await getSystemYear()}-${currentWeek}`, "1");
         await sendSurvivorEliminatedNotifications(currentWeek, eliminatedUserIDs);
       }
     } catch (error) {
@@ -144,15 +192,7 @@ export const handler: Handler<never, void> = async (_event, _context) => {
     }
   }
 
-  if (needMVsUpdated) {
-    await updateWeeklyMV(currentWeek);
-    await updateOverallMV(currentWeek);
-    await updateSurvivorMV(currentWeek);
-    await updateBestPlacementWeekly(currentWeek);
-    await updateBestPlacementOverall(currentWeek);
-  }
-
-  await finalizeWeekIfNeeded(currentWeek);
+  await refreshStandingsAndFinalizeWeek(currentWeek);
 
   console.log("Live game updater function ran!", new Date().toISOString());
 };

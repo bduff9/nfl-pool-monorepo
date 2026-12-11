@@ -6,6 +6,7 @@ import { getTeamFromDB, getTeamsFromDB } from "@nfl-pool-monorepo/db/src/queries
 import { ADMIN_USER } from "@nfl-pool-monorepo/utils/constants";
 import type { Selectable, Transaction, UpdateObject } from "kysely";
 
+import { confirmFinal, type SecondSourceScore } from "../secondSource";
 import { getGameStatusFromAPI, parseTeamsFromApi, updateTeamDataByShortName, validateAPIData } from "../utils";
 import type { ApiMatchup, NFLWeekArray } from "../validation";
 
@@ -72,13 +73,25 @@ export const populateGames = async (trx: Transaction<DB>, newSeason: NFLWeekArra
 };
 
 export const updateDBGame = async (
-  game: ApiMatchup,
+  feedGame: ApiMatchup,
   dbGame: Awaited<ReturnType<typeof getDbGameFromApi>>,
+  secondSource?: SecondSourceScore | null,
 ): Promise<Awaited<ReturnType<typeof getDbGameFromApi>> & { eliminatedUserIDs: Array<number> }> => {
+  // The feed can freeze on its last in-game snapshot instead of saying FINAL. When the second source says the game
+  // is complete with this exact score, treat the snapshot as the final it is. Every number still comes from the feed.
+  const game = confirmFinal(feedGame, secondSource ?? null);
+
+  if (game !== feedGame) {
+    console.log("Second source confirmed final for a game the feed still shows in progress: ", {
+      gameID: dbGame.GameID,
+      week: dbGame.GameWeek,
+    });
+  }
+
   const [homeTeam, visitingTeam] = parseTeamsFromApi(game.team);
   const homeTeamID = dbGame.HomeTeamID;
   const visitingTeamID = dbGame.VisitorTeamID;
-  const apiUpdateIsValid = validateAPIData(game, dbGame);
+  const apiUpdateIsValid = validateAPIData(game, dbGame, secondSource);
 
   if (!apiUpdateIsValid) {
     console.error("Invalid API data found, skipping all DB updates...");

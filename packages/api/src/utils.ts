@@ -20,6 +20,7 @@ import { ADMIN_USER } from "@nfl-pool-monorepo/utils/constants";
 import { differenceInHours } from "date-fns";
 import type { Selectable, Transaction } from "kysely";
 
+import type { SecondSourceScore } from "./secondSource";
 import type { ApiMatchup, ApiTeam } from "./validation";
 
 export const getGameStatusFromAPI = (game: Pick<ApiMatchup, "quarter" | "status">): Selectable<Games>["GameStatus"] => {
@@ -83,7 +84,49 @@ export const updateTeamDataByShortName = async (
     .executeTakeFirstOrThrow();
 };
 
-export const validateAPIData = (game: ApiMatchup, dbGame: Awaited<ReturnType<typeof getDbGameFromApi>>): boolean => {
+export const agreesOnScore = (game: ApiMatchup, secondSource: SecondSourceScore): boolean => {
+  const [homeTeam, visitingTeam] = parseTeamsFromApi(game.team);
+
+  return homeTeam.score === secondSource.homeScore && visitingTeam.score === secondSource.visitorScore;
+};
+
+/**
+ * One team's score check: a score that is not lower than the stored one is valid, a lower one is accepted only when
+ * the second source agrees with the feed, and is rejected otherwise. `details` is what gets logged.
+ */
+const isScoreValid = (
+  label: "Home" | "Visitor",
+  scoreAPI: number,
+  scoreDB: number,
+  details: Record<string, unknown>,
+  secondSourceAgrees: boolean,
+): boolean => {
+  if (scoreAPI < scoreDB) {
+    if (!secondSourceAgrees) {
+      console.error(`${label} score is less than what we had previously: `, details);
+
+      return false;
+    }
+
+    console.log(`${label} score is less than what we had previously, but the second source confirmed it: `, details);
+  }
+
+  console.log(`${label} score from API seems valid: `, details);
+
+  return true;
+};
+
+/**
+ * Decides whether a feed update is safe to write. The feed glitches per game (stale or reset snapshots), so
+ * regressions are rejected until HOURS_TO_WAIT after kickoff. A second source (ESPN) can only vouch for what the
+ * feed itself says: it lets a lower score or a tied final through when it reports the same score, and it never
+ * overrides a quarter or clock regression.
+ */
+export const validateAPIData = (
+  game: ApiMatchup,
+  dbGame: Awaited<ReturnType<typeof getDbGameFromApi>>,
+  secondSource?: SecondSourceScore | null,
+): boolean => {
   const QUARTER_ORDER = [
     "Pregame",
     "1st Quarter",
@@ -112,48 +155,46 @@ export const validateAPIData = (game: ApiMatchup, dbGame: Awaited<ReturnType<typ
     return true;
   }
 
-  const homeScoreDB = dbGame.GameHomeScore;
-  const homeScoreAPI = +homeTeam.score;
+  const quarterDB = dbGame.GameStatus;
+  const quarterAPI = getGameStatusFromAPI(game);
 
-  if (homeScoreAPI < homeScoreDB) {
-    console.error("Home score is less than what we had previously: ", {
-      homeScoreAPI,
-      homeScoreDB,
-      homeTeam,
+  // Writing "Invalid" would trap the game: it sorts after "Final" in QUARTER_ORDER, so every later real quarter
+  // would look like a regression until the cutoff above.
+  if (quarterAPI === "Invalid") {
+    console.error("API game has no usable quarter, skipping update: ", {
+      hoursSinceKickoff,
+      kickoff,
+      quarter: game.quarter,
+      status: game.status,
     });
 
     return false;
   }
 
-  console.log("Home score from API seems valid: ", {
-    homeScoreAPI,
-    homeScoreDB,
-    homeTeam,
-  });
+  const secondSourceAgrees = secondSource ? agreesOnScore(game, secondSource) : false;
+  const homeScoreDB = dbGame.GameHomeScore;
+  const homeScoreAPI = +homeTeam.score;
+
+  if (!isScoreValid("Home", homeScoreAPI, homeScoreDB, { homeScoreAPI, homeScoreDB, homeTeam }, secondSourceAgrees)) {
+    return false;
+  }
 
   const visitorScoreDB = dbGame.GameVisitorScore;
   const visitorScoreAPI = +visitingTeam.score;
 
-  if (visitorScoreAPI < visitorScoreDB) {
-    console.error("Visitor score is less than what we had previously: ", {
-      visitingTeam,
+  if (
+    !isScoreValid(
+      "Visitor",
       visitorScoreAPI,
       visitorScoreDB,
-    });
-
+      { visitingTeam, visitorScoreAPI, visitorScoreDB },
+      secondSourceAgrees,
+    )
+  ) {
     return false;
   }
 
-  console.log("Visitor score from API seems valid: ", {
-    visitingTeam,
-    visitorScoreAPI,
-    visitorScoreDB,
-  });
-
-  const quarterDB = dbGame.GameStatus;
-  const quarterAPI = getGameStatusFromAPI(game);
-
-  if (quarterAPI === "Final" && homeScoreAPI === visitorScoreAPI) {
+  if (quarterAPI === "Final" && homeScoreAPI === visitorScoreAPI && !(secondSource?.completed && secondSourceAgrees)) {
     console.error(`End score is tied at ${homeScoreAPI}-${visitorScoreAPI}, mistake? `, {
       HOURS_TO_WAIT,
       homeScoreAPI,

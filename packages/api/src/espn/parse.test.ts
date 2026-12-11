@@ -21,6 +21,7 @@ describe("parseEspnScoreboard", () => {
     expect(games).toHaveLength(3);
     expect(bufLar).toEqual({
       away: { espnTeamId: "2", score: 37, shortName: "BUF" },
+      completed: true,
       eventId: "401872994",
       home: { espnTeamId: "14", score: 34, shortName: "LAR" },
       period: 5,
@@ -48,11 +49,43 @@ describe("parseEspnScoreboard", () => {
     expect(parseEspnScoreboard({ events: [pre, broken, null, live] })).toEqual([
       {
         away: { espnTeamId: "2", score: 3, shortName: "BUF" },
+        completed: false,
         eventId: "3",
         home: { espnTeamId: "1", score: 7, shortName: "KCC" },
         period: 2,
         state: "in",
       },
+    ]);
+  });
+
+  it("marks a game completed only for state post with ESPN's completed flag set", () => {
+    const makeEvent = (id: string, status: { completed?: boolean; state: string }) => ({
+      competitions: [
+        {
+          competitors: [
+            { homeAway: "home", id: "1", score: "20", team: { abbreviation: "KC" } },
+            { homeAway: "away", id: "2", score: "17", team: { abbreviation: "BUF" } },
+          ],
+          status: { period: 4, type: status },
+        },
+      ],
+      id,
+    });
+    const games = parseEspnScoreboard({
+      events: [
+        makeEvent("final", { completed: true, state: "post" }),
+        // ESPN also uses state post for postponed and cancelled games
+        makeEvent("postponed", { completed: false, state: "post" }),
+        makeEvent("no-flag", { state: "post" }),
+        makeEvent("live", { completed: true, state: "in" }),
+      ],
+    });
+
+    expect(games.map((game) => [game.eventId, game.completed])).toEqual([
+      ["final", true],
+      ["postponed", false],
+      ["no-flag", false],
+      ["live", false],
     ]);
   });
 

@@ -95,9 +95,23 @@ const DateStringSchema = type("string | number | Date").pipe((d) => {
   return date;
 }, type("Date"));
 
-const QuarterSchema = type("'1st Quarter' | '2nd Quarter' | 'Half Time' | '3rd Quarter' | '4th Quarter' | 'Overtime'");
+/**
+ * Labels the feed has sent that are not the canonical ones: "5th Quarter" for overtime, "Halftime" for half time,
+ * and "" for about 15 minutes right after kickoff. Rejecting them failed validation for the entire week.
+ * The empty string is kept as is so getGameStatusFromAPI still reports an in-progress game without a usable
+ * quarter as "Invalid".
+ */
+const QUARTER_ALIASES: Record<string, string> = {
+  "5th Quarter": "Overtime",
+  Halftime: "Half Time",
+};
 
-const MatchupSchema = type({
+const QuarterSchema = type("string").pipe(
+  (quarter) => QUARTER_ALIASES[quarter] ?? quarter,
+  type("'1st Quarter' | '2nd Quarter' | 'Half Time' | '3rd Quarter' | '4th Quarter' | 'Overtime' | ''"),
+);
+
+export const MatchupSchema = type({
   gameSecondsRemaining: GameSecondsRemainingSchema,
   kickoff: DateStringSchema,
   "quarter?": QuarterSchema,
@@ -136,6 +150,20 @@ const NFLWeekSchema = type({
 export const SingleWeekResponseSchema = type({
   encoding: "'utf-8'",
   nflSchedule: NFLWeekSchema,
+  version: "'1.0'",
+});
+
+/**
+ * The single-week envelope with the matchups left unvalidated, so the live path can validate each matchup on its
+ * own with MatchupSchema and skip a bad one instead of dropping the whole week.
+ */
+export const SingleWeekEnvelopeSchema = type({
+  encoding: "'utf-8'",
+  nflSchedule: {
+    "lastUpdate?": DateStringSchema,
+    matchup: type("unknown").pipe((m) => (Array.isArray(m) ? m : [m])),
+    week: WeekSchema,
+  },
   version: "'1.0'",
 });
 
