@@ -1,7 +1,9 @@
 import {
+  Annotations,
   Duration,
   aws_events as events,
   aws_lambda as lambda,
+  aws_logs as logs,
   Stack,
   type StackProps,
   aws_s3 as s3,
@@ -11,36 +13,45 @@ import { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import type { Construct } from "constructs";
 import { config } from "dotenv";
 
-import { fromEnv } from "./fromEnv";
+import { fromEnv, requireEnv } from "./fromEnv";
 import { createLiveGameAlerts } from "./liveGameAlertsFunction";
 
 config();
 
-const getEnvironment = (): { [key: string]: string } => ({
-  API_HOST: fromEnv("API_HOST"),
-  AWS_AK_ID: fromEnv("AWS_AK_ID"),
-  AWS_R: fromEnv("AWS_R"),
-  AWS_SAK_ID: fromEnv("AWS_SAK_ID"),
+const getEnvironment = (missing: string[]): { [key: string]: string } => ({
+  API_HOST: requireEnv("API_HOST", missing),
+  AWS_AK_ID: requireEnv("AWS_AK_ID", missing),
+  AWS_R: requireEnv("AWS_R", missing),
+  AWS_SAK_ID: requireEnv("AWS_SAK_ID", missing),
   BACKUP_BUCKET_NAME: "aswnn-mysql-backup.dev",
   BACKUP_KEEP_COUNT: fromEnv("BACKUP_KEEP_COUNT", "10"),
-  DATABASE_URL: fromEnv("DATABASE_URL_DEV"),
-  domain: fromEnv("DOMAIN_DEV"),
-  EMAIL_FROM: fromEnv("EMAIL_FROM_DEV"),
+  DATABASE_URL: requireEnv("DATABASE_URL_DEV", missing),
+  domain: requireEnv("DOMAIN_DEV", missing),
+  EMAIL_FROM: requireEnv("EMAIL_FROM_DEV", missing),
   EMAIL_LINK_SECRET: fromEnv("EMAIL_LINK_SECRET"),
-  NEXT_PUBLIC_VAPID_PUBLIC_KEY: fromEnv("NEXT_PUBLIC_VAPID_PUBLIC_KEY"),
+  NEXT_PUBLIC_VAPID_PUBLIC_KEY: requireEnv("NEXT_PUBLIC_VAPID_PUBLIC_KEY", missing),
   NODE_OPTIONS: "--enable-source-maps",
-  TWILIO_ACCOUNT_SID: fromEnv("TWILIO_ACCOUNT_SID"),
-  TWILIO_AUTH_TOKEN: fromEnv("TWILIO_AUTH_TOKEN"),
-  TWILIO_PHONE_NUMBER: fromEnv("TWILIO_PHONE_NUMBER"),
+  TWILIO_ACCOUNT_SID: requireEnv("TWILIO_ACCOUNT_SID", missing),
+  TWILIO_AUTH_TOKEN: requireEnv("TWILIO_AUTH_TOKEN", missing),
+  TWILIO_PHONE_NUMBER: requireEnv("TWILIO_PHONE_NUMBER", missing),
   TYPESAFE_API_KEY: fromEnv("TYPESAFE_API_KEY"),
-  VAPID_PRIVATE_KEY: fromEnv("VAPID_PRIVATE_KEY"),
+  VAPID_PRIVATE_KEY: requireEnv("VAPID_PRIVATE_KEY", missing),
 });
 
 export class CdkStackDev extends Stack {
   constructor(scope: Construct, id: string, props?: StackProps) {
     super(scope, id, props);
 
-    const environment = getEnvironment();
+    const missingEnv: string[] = [];
+    const environment = getEnvironment(missingEnv);
+
+    // An error annotation fails synth/deploy for this stack. Throwing would not: bin/cdk-typescript.ts catches
+    // constructor errors, and a partially built stack would delete the resources not yet defined when deployed.
+    if (missingEnv.length > 0) {
+      Annotations.of(this).addError(
+        `Missing environment variables: ${missingEnv.join(", ")}. Set them in apps/cron/.env before deploying.`,
+      );
+    }
 
     // Minified bundles: smaller upload, faster cold start. Source maps keep stack traces readable.
     const currentWeekUpdaterDev = new NodejsFunction(this, "CurrentWeekUpdaterDev", {
@@ -186,9 +197,26 @@ export class CdkStackDev extends Stack {
       environment,
       functionName: "ResetPoolDev",
       handler: "handler",
+      memorySize: 256,
       retryAttempts: 0,
       runtime: lambda.Runtime.NODEJS_24_X,
       timeout: Duration.seconds(120),
     });
+
+    // Lambda created these log groups on first invocation, so they are not CDK resources and never expire. A
+    // LogGroup construct would fail on the existing name; LogRetention only sets the retention policy.
+    for (const functionName of [
+      "BackupNflDatabaseDev",
+      "CurrentWeekUpdaterDev",
+      "FutureGameUpdaterDev",
+      "LiveGameAlertsDev",
+      "LiveGameUpdaterDev",
+      "ResetPoolDev",
+    ]) {
+      new logs.LogRetention(this, `${functionName}LogRetention`, {
+        logGroupName: `/aws/lambda/${functionName}`,
+        retention: logs.RetentionDays.THREE_MONTHS,
+      });
+    }
   }
 }

@@ -27,7 +27,7 @@ export const createLiveGameAlerts = (
     functionName: `LiveGameAlerts${suffix}`,
     handler: "handler",
     ...(logGroup ? { logGroup } : {}),
-    memorySize: 256,
+    memorySize: 512,
     retryAttempts: 0,
     runtime: lambda.Runtime.NODEJS_24_X,
     timeout: Duration.seconds(50),

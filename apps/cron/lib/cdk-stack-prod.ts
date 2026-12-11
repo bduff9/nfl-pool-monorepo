@@ -1,4 +1,5 @@
 import {
+  Annotations,
   aws_cloudwatch as cloudwatch,
   aws_cloudwatch_actions as cloudwatchActions,
   Duration,
@@ -19,6 +20,7 @@ import { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import type { Construct } from "constructs";
 import { config } from "dotenv";
 
+import { requireEnv } from "./fromEnv";
 import { createLiveGameAlerts } from "./liveGameAlertsFunction";
 
 config();
@@ -28,25 +30,34 @@ export class CdkStackProd extends Stack {
   constructor(scope: Construct, id: string, props?: StackProps) {
     super(scope, id, props);
 
+    const missingEnv: string[] = [];
     const environment: { [key: string]: string } = {
-      API_HOST: process.env.API_HOST ?? "",
-      AWS_AK_ID: process.env.AWS_AK_ID ?? "",
-      AWS_R: process.env.AWS_R ?? "",
-      AWS_SAK_ID: process.env.AWS_SAK_ID ?? "",
+      API_HOST: requireEnv("API_HOST", missingEnv),
+      AWS_AK_ID: requireEnv("AWS_AK_ID", missingEnv),
+      AWS_R: requireEnv("AWS_R", missingEnv),
+      AWS_SAK_ID: requireEnv("AWS_SAK_ID", missingEnv),
       BACKUP_BUCKET_NAME: "aswnn-mysql-backup.prod",
       BACKUP_KEEP_COUNT: process.env.BACKUP_KEEP_COUNT ?? "10",
-      DATABASE_URL: process.env.DATABASE_URL_PROD ?? "",
-      domain: process.env.DOMAIN_PROD ?? "",
-      EMAIL_FROM: process.env.EMAIL_FROM_PROD ?? "",
+      DATABASE_URL: requireEnv("DATABASE_URL_PROD", missingEnv),
+      domain: requireEnv("DOMAIN_PROD", missingEnv),
+      EMAIL_FROM: requireEnv("EMAIL_FROM_PROD", missingEnv),
       EMAIL_LINK_SECRET: process.env.EMAIL_LINK_SECRET ?? "",
-      NEXT_PUBLIC_VAPID_PUBLIC_KEY: process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? "",
+      NEXT_PUBLIC_VAPID_PUBLIC_KEY: requireEnv("NEXT_PUBLIC_VAPID_PUBLIC_KEY", missingEnv),
       NODE_OPTIONS: "--enable-source-maps",
-      TWILIO_ACCOUNT_SID: process.env.TWILIO_ACCOUNT_SID ?? "",
-      TWILIO_AUTH_TOKEN: process.env.TWILIO_AUTH_TOKEN ?? "",
-      TWILIO_PHONE_NUMBER: process.env.TWILIO_PHONE_NUMBER ?? "",
+      TWILIO_ACCOUNT_SID: requireEnv("TWILIO_ACCOUNT_SID", missingEnv),
+      TWILIO_AUTH_TOKEN: requireEnv("TWILIO_AUTH_TOKEN", missingEnv),
+      TWILIO_PHONE_NUMBER: requireEnv("TWILIO_PHONE_NUMBER", missingEnv),
       TYPESAFE_API_KEY: process.env.TYPESAFE_API_KEY ?? "",
-      VAPID_PRIVATE_KEY: process.env.VAPID_PRIVATE_KEY ?? "",
+      VAPID_PRIVATE_KEY: requireEnv("VAPID_PRIVATE_KEY", missingEnv),
     };
+
+    // An error annotation fails synth/deploy for this stack. Throwing would not: bin/cdk-typescript.ts catches
+    // constructor errors, and a partially built stack would delete the resources not yet defined when deployed.
+    if (missingEnv.length > 0) {
+      Annotations.of(this).addError(
+        `Missing environment variables: ${missingEnv.join(", ")}. Set them in apps/cron/.env before deploying.`,
+      );
+    }
 
     // Minified bundles: smaller upload, faster cold start. Source maps keep stack traces readable.
     const currentWeekUpdaterProd = new NodejsFunction(this, "CurrentWeekUpdaterProd", {
@@ -123,7 +134,7 @@ export class CdkStackProd extends Stack {
       environment,
       functionName: "FutureGameUpdaterProd",
       handler: "handler",
-      memorySize: 256,
+      memorySize: 512,
       retryAttempts: 0,
       runtime: lambda.Runtime.NODEJS_24_X,
       timeout: Duration.minutes(5),
@@ -153,7 +164,9 @@ export class CdkStackProd extends Stack {
       memorySize: 512,
       retryAttempts: 0,
       runtime: lambda.Runtime.NODEJS_24_X,
-      timeout: Duration.minutes(5),
+      // Shorter than the 5-minute schedule so a hung run (e.g. a stalled database) ends before the next one starts.
+      // Normal runs take about 1 second; the slowest healthy run all season was 97 seconds.
+      timeout: Duration.minutes(4),
     });
 
     const every5MinutesScheduleRule = new events.Rule(this, "every5MinutesScheduleRule", {
@@ -247,9 +260,9 @@ export class CdkStackProd extends Stack {
     const prodFunctions: Array<{ fn: NodejsFunction; logGroup?: logs.ILogGroup; memorySize: number }> = [
       { fn: backupNflDatabaseProd, memorySize: 2048 },
       { fn: currentWeekUpdaterProd, memorySize: 512 },
-      { fn: futureGameUpdaterProd, memorySize: 256 },
+      { fn: futureGameUpdaterProd, memorySize: 512 },
       { fn: liveGameUpdaterProd, memorySize: 512 },
-      { fn: liveGameAlertsProd.fn, logGroup: liveGameAlertsProdLogGroup, memorySize: 256 },
+      { fn: liveGameAlertsProd.fn, logGroup: liveGameAlertsProdLogGroup, memorySize: 512 },
       { fn: resetPoolProd, memorySize: 256 },
     ];
 
@@ -267,13 +280,23 @@ export class CdkStackProd extends Stack {
       });
       errorsAlarm.addAlarmAction(new cloudwatchActions.SnsAction(alertsTopic));
 
-      // MemoryUtilization is not emitted in this account, so track the "Max Memory Used" value
-      // from each invocation's REPORT line via a log metric filter instead. Metric filter
-      // patterns must consume the entire log line and allow only one ellipsis and two regex
-      // terms, so this matches warm successes (which end at "MB"); OOM/timeout invocations
-      // are covered by the errors alarm above.
+      // Lambda created these log groups on first invocation, so they are not CDK resources and never expire. A
+      // LogGroup construct would fail on the existing name; LogRetention only sets the retention policy.
+      if (!logGroup) {
+        new logs.LogRetention(this, `${functionName}LogRetention`, {
+          logGroupName: `/aws/lambda/${functionName}`,
+          retention: logs.RetentionDays.SIX_MONTHS,
+        });
+      }
+
+      // MemoryUtilization is not emitted in this account, so track the "Max Memory Used" value from each
+      // invocation's REPORT line via a log metric filter instead. The pattern names every field up to "Max Memory
+      // Used" and ends with "...", so it anchors on the start of the REPORT line and ignores whatever follows. That
+      // way warm runs, cold starts (trailing "Init Duration") and timeouts (trailing "Status: timeout") all count.
       const memoryMetricFilter = new logs.MetricFilter(this, `${functionName}MemoryMetricFilter`, {
-        filterPattern: logs.FilterPattern.literal("[REPORT, ..., Max, Memory, usedLbl=%Used:%, memUsed, MB]"),
+        filterPattern: logs.FilterPattern.literal(
+          "[report=REPORT, requestIdLabel, requestId, durationLabel, duration, durationUnit, billed, billedDurationLabel, billedDuration, billedUnit, memory, sizeLabel, memorySize, sizeUnit, max=Max, memoryLabel, usedLabel, memUsed, ...]",
+        ),
         logGroup:
           logGroup ?? logs.LogGroup.fromLogGroupName(this, `${functionName}LogGroup`, `/aws/lambda/${functionName}`),
         metricName: `${functionName}MaxMemoryMB`,
