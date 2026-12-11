@@ -40,9 +40,13 @@ export const { dynamic, dynamicParams, revalidate, generateStaticParams } = serw
 
 // A layout-wide revalidatePath (no action issues one now) makes the next request re-render this route at runtime.
 // Bundling the worker there is uncached IO, which Cache Components answers with a 500, so the file is cached instead.
+// The lifetime must never revalidate or expire: the cache lifetime becomes the route's ISR interval in the prerender
+// manifest, and Vercel then regenerates the route inside the serverless function once it is up. That can never work
+// there, because bundling needs build-only modules that are not shipped with the function, so it fails with
+// ERR_MODULE_NOT_FOUND on every attempt. The file only changes with a new build, so there is nothing to revalidate.
 const getServiceWorkerFile = async (filePath: string): Promise<{ body: string; headers: Array<[string, string]> }> => {
   "use cache";
-  cacheLife("max");
+  cacheLife({ expire: Infinity, revalidate: Infinity });
 
   const response = await serwist.GET(new Request(`http://localhost/serwist/${filePath}`), {
     params: Promise.resolve({ path: filePath }),
