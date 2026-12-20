@@ -69,7 +69,7 @@ const finalizeWeekIfNeeded = async (week: number): Promise<void> => {
  * stale standings.
  */
 const refreshStandingsIfNeeded = async (week: number): Promise<void> => {
-  const staleFlag = `StandingsStale-${await getSystemYear()}-${week}`;
+  const staleFlag = `Stale-${await getSystemYear()}-${week}`;
 
   if (!(await hasSystemValue(staleFlag))) {
     return;
@@ -184,7 +184,7 @@ export const handler: Handler<never, void> = async (_event, _context) => {
 
       if (dbGame.GameStatus === "Final" && oldStatus !== dbGame.GameStatus) {
         // Set before anything else so a run that dies after this point still gets its standings refreshed
-        await setSystemValue(`StandingsStale-${await getSystemYear()}-${currentWeek}`, "1");
+        await setSystemValue(`Stale-${await getSystemYear()}-${currentWeek}`, "1");
         await sendSurvivorEliminatedNotifications(currentWeek, eliminatedUserIDs);
       }
     } catch (error) {

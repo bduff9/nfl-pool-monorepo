@@ -206,7 +206,7 @@ describe("liveGameUpdater handler", () => {
     expect(updateAllPayouts).not.toHaveBeenCalled();
   });
   describe("standings refresh flag", () => {
-    const STALE_FLAG = "StandingsStale-2026-5";
+    const STALE_FLAG = "Stale-2026-5";
     const standingsUpdates = [
       ["updateWeeklyMV", updateWeeklyMV],
       ["updateOverallMV", updateOverallMV],
@@ -246,6 +246,28 @@ describe("liveGameUpdater handler", () => {
 
       return order;
     };
+
+    it("only writes flag names that fit SystemValues.SystemValueName (varchar(20)), even for week 18", async () => {
+      const names: string[] = [];
+
+      setSystemValue.mockImplementation((key: string, value: string) => {
+        flags.set(key, value);
+        names.push(key);
+
+        return Promise.resolve();
+      });
+      getCurrentWeek.mockResolvedValue(18);
+      getDbGameFromApi.mockResolvedValue({ GameNumber: 2, GameStatus: "Pregame" });
+      updateDBGame.mockResolvedValue({ eliminatedUserIDs: [], GameStatus: "Final" });
+      getSingleWeekFromApi.mockResolvedValue([makeGame()]);
+      hasUnfinishedGames.mockResolvedValue(false);
+
+      const { handler } = await import("./liveGameUpdater");
+      await handler(null as never, null as never, null as never);
+
+      expect(names).toEqual(expect.arrayContaining(["Stale-2026-18", "Finalized-2026-18"]));
+      expect(names.filter((name) => name.length > 20)).toEqual([]);
+    });
 
     it("sets the flag before the notifications, then refreshes standings in order and clears the flag", async () => {
       const order = trackCalls();
