@@ -1,5 +1,45 @@
+import { EMAIL_SUBJECT_PREFIX } from "../src/constants";
 import { getBaseEmailClass, getBrowserLink, getUnsubscribeLink, sendEmail, updateEmailClass } from ".";
 import { getHtml, getPlainText } from "./templates/CustomEmail";
+
+type CustomEmailRecipient = { UserEmail: string | null; UserFirstName: string | null };
+
+type RenderedCustomEmail = {
+  fullSubject: string;
+  html: string;
+  props: Parameters<typeof getHtml>[0];
+  text: string;
+};
+
+/**
+ * Everything one recipient receives. Sending and the admin preview both come through here, so the preview cannot
+ * drift from the email that is sent.
+ */
+export const renderCustomEmail = async ({
+  body,
+  browserLink,
+  preview,
+  subject,
+  to,
+}: {
+  body: string;
+  browserLink: string;
+  preview: string;
+  subject: string;
+  to: CustomEmailRecipient;
+}): Promise<RenderedCustomEmail> => {
+  const props = {
+    browserLink,
+    html: body,
+    preview,
+    subject,
+    unsubscribeLink: getUnsubscribeLink(to.UserEmail ? [to.UserEmail] : []),
+    userFirstName: to.UserFirstName || "player",
+  };
+  const [html, text] = await Promise.all([getHtml(props), getPlainText(props)]);
+
+  return { fullSubject: `${EMAIL_SUBJECT_PREFIX}${subject}`, html, props, text };
+};
 
 export const sendCustomEmail = async ({
   body,
@@ -10,7 +50,7 @@ export const sendCustomEmail = async ({
   body: string;
   preview: string;
   subject: string;
-  to: { UserEmail: string | null; UserFirstName: string | null };
+  to: CustomEmailRecipient;
 }): Promise<void> => {
   if (!to.UserEmail) {
     throw new Error("No email address provided");
@@ -18,26 +58,13 @@ export const sendCustomEmail = async ({
 
   const sendTo = [to.UserEmail];
   const emailId = await getBaseEmailClass({ to: sendTo, type: "custom" });
-  const browserLink = getBrowserLink(emailId);
-  const unsubscribeLink = getUnsubscribeLink(sendTo);
-  const [html, text] = await Promise.all([
-    getHtml({
-      browserLink,
-      html: body,
-      preview,
-      subject,
-      unsubscribeLink,
-      userFirstName: to.UserFirstName ?? "player",
-    }),
-    getPlainText({
-      browserLink,
-      html: body,
-      preview,
-      subject,
-      unsubscribeLink,
-      userFirstName: to.UserFirstName ?? "player",
-    }),
-  ]);
+  const { html, props, text } = await renderCustomEmail({
+    body,
+    browserLink: getBrowserLink(emailId),
+    preview,
+    subject,
+    to,
+  });
 
   try {
     await sendEmail({
@@ -49,14 +76,7 @@ export const sendCustomEmail = async ({
   } catch (error) {
     console.error("Failed to send custom email: ", {
       error,
-      props: {
-        browserLink,
-        html: body,
-        preview,
-        subject,
-        unsubscribeLink,
-        userFirstName: to.UserFirstName ?? "player",
-      },
+      props,
       to,
       type: "custom",
     });

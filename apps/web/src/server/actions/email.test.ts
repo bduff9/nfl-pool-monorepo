@@ -6,8 +6,7 @@ let mockDb: MockDb;
 const getCurrentSession = vi.fn();
 const sendCustomEmail = vi.fn();
 const sendInterestEmail = vi.fn();
-const getCustomHtml = vi.fn();
-const getCustomPlainText = vi.fn();
+const renderCustomEmail = vi.fn();
 
 vi.mock("@nfl-pool-monorepo/db/src/kysely", () => ({
   get db() {
@@ -16,12 +15,11 @@ vi.mock("@nfl-pool-monorepo/db/src/kysely", () => ({
 }));
 vi.mock("@/server/loaders/sessions", () => ({ getCurrentSession }));
 vi.mock("../loaders/sessions", () => ({ getCurrentSession }));
-vi.mock("@nfl-pool-monorepo/transactional/emails/custom", () => ({ sendCustomEmail }));
-vi.mock("@nfl-pool-monorepo/transactional/emails/interest", () => ({ sendInterestEmail }));
-vi.mock("@nfl-pool-monorepo/transactional/emails/templates/CustomEmail", () => ({
-  getHtml: getCustomHtml,
-  getPlainText: getCustomPlainText,
+vi.mock("@nfl-pool-monorepo/transactional/emails", () => ({
+  getBrowserLink: (emailId: string) => `https://pool.test/api/email/${emailId}`,
 }));
+vi.mock("@nfl-pool-monorepo/transactional/emails/custom", () => ({ renderCustomEmail, sendCustomEmail }));
+vi.mock("@nfl-pool-monorepo/transactional/emails/interest", () => ({ sendInterestEmail }));
 
 const ADMIN_USER = {
   doneRegistering: 1,
@@ -40,8 +38,12 @@ const resetAllMocks = () => {
   getCurrentSession.mockReset().mockResolvedValue({ session: { id: "s1" }, user: ADMIN_USER });
   sendCustomEmail.mockReset().mockResolvedValue(undefined);
   sendInterestEmail.mockReset().mockResolvedValue(undefined);
-  getCustomHtml.mockReset().mockResolvedValue("<p>html</p>");
-  getCustomPlainText.mockReset().mockResolvedValue("plain text");
+  renderCustomEmail.mockReset().mockImplementation(async ({ subject, to }) => ({
+    fullSubject: `[Pool] ${subject}`,
+    html: "<p>html</p>",
+    props: { userFirstName: to.UserFirstName || "player" },
+    text: "plain text",
+  }));
   vi.resetModules();
 };
 
@@ -89,6 +91,58 @@ describe("getEmailPreview", () => {
     expect(result?.serverError).toBeUndefined();
     expect(result?.data?.metadata?.html).toBe("<p>html</p>");
     expect(result?.data?.metadata?.text).toBe("plain text");
+  });
+
+  it("previews the email its first real recipient gets, with the subject as it is sent", async () => {
+    mockDb.execute.mockResolvedValueOnce([
+      { UserEmail: "a@example.com", UserFirstName: "Avery" },
+      { UserEmail: "b@example.com", UserFirstName: "Blake" },
+    ]);
+
+    const { getEmailPreview } = await import("./email");
+    const result = await getEmailPreview({
+      body: "hi",
+      emailType: "Custom",
+      preview: "preview",
+      sendTo: "All",
+      subject: "subject",
+    });
+
+    expect(renderCustomEmail).toHaveBeenCalledWith({
+      body: "hi",
+      browserLink: "https://pool.test/api/email/preview",
+      preview: "preview",
+      subject: "subject",
+      to: { UserEmail: "a@example.com", UserFirstName: "Avery" },
+    });
+    expect(result?.data?.metadata).toMatchObject({
+      recipientCount: 2,
+      recipientName: "Avery",
+      subject: "[Pool] subject",
+    });
+  });
+
+  it("previews for the typed recipient when sending to a new person, without reading users", async () => {
+    const { getEmailPreview } = await import("./email");
+    const result = await getEmailPreview({
+      body: "hi",
+      emailType: "Custom",
+      preview: "preview",
+      sendTo: "New",
+      subject: "subject",
+      userEmail: "new@example.com",
+      userFirstName: " Casey ",
+    });
+
+    expect(mockDb.execute).not.toHaveBeenCalled();
+    expect(result?.data?.metadata).toMatchObject({ recipientCount: 1, recipientName: "Casey" });
+  });
+
+  it("falls back to the name a recipient without one is given when nobody is chosen yet", async () => {
+    const { getEmailPreview } = await import("./email");
+    const result = await getEmailPreview({ body: "hi", emailType: "Custom", preview: "preview", subject: "subject" });
+
+    expect(result?.data?.metadata).toMatchObject({ recipientCount: 0, recipientName: "player" });
   });
 });
 

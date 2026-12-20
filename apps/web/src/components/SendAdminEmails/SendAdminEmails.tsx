@@ -16,7 +16,7 @@
  * Home: https://asitewithnoname.com/
  */
 
-import { type FC, useCallback, useEffect, useEffectEvent, useState } from "react";
+import { type FC, useCallback, useEffect, useEffectEvent } from "react";
 
 import "quill/dist/quill.bubble.css";
 
@@ -40,6 +40,7 @@ import { sendAdminEmailSchema } from "@/lib/validation";
 import { sendAdminEmail } from "@/server/actions/email";
 
 import PreviewAdminEmail from "../PreviewAdminEmail/PreviewAdminEmail";
+import { toEmailSafeHtml } from "./emailSafeHtml";
 import { getPartialFailureDescription } from "./partialFailure";
 
 const quillModules = {
@@ -98,12 +99,12 @@ type SendAdminEmailFieldRenderProps<TName extends keyof typeof sendAdminEmailSch
 
 type BodyFieldProps = {
   hasError: boolean;
-  onBlur: () => void;
   onBodyChange: (html: string) => void;
+  value: string;
 };
 
 // The editor and its ref live here, not in the form's render callback, so React Compiler can still optimize the form
-const BodyField: FC<BodyFieldProps> = ({ hasError, onBlur, onBodyChange }) => {
+const BodyField: FC<BodyFieldProps> = ({ hasError, onBodyChange, value }) => {
   const { quill, quillRef } = useQuill({
     bounds: "#quill-container",
     formats: quillFormats,
@@ -117,7 +118,7 @@ const BodyField: FC<BodyFieldProps> = ({ hasError, onBlur, onBodyChange }) => {
   useEffect(() => {
     if (quill) {
       quill.on("text-change", () => {
-        handleBodyChange(quill.root.innerHTML);
+        handleBodyChange(toEmailSafeHtml(quill.root));
       });
     }
 
@@ -128,13 +129,20 @@ const BodyField: FC<BodyFieldProps> = ({ hasError, onBlur, onBodyChange }) => {
     };
   }, [quill]);
 
+  // Resetting the form empties the body value, but the editor keeps its own copy of the text
+  useEffect(() => {
+    if (quill && value === "" && quill.getText().trim() !== "") {
+      quill.setText("");
+    }
+  }, [quill, value]);
+
   return (
-    <FormItem className="mt-3">
+    <FormItem>
       <FormLabel className="required">Body</FormLabel>
       <FormControl>
-        <div className={cn("bg-white border rounded-md w-full min-h-10", hasError && "border-red-600")}>
-          {/* biome-ignore lint/a11y/noStaticElementInteractions: This div should be interactive */}
-          <div onBlur={onBlur} ref={quillRef} />
+        {/* Always dark text on white, like the email itself, whatever the app theme is */}
+        <div className={cn("bg-white text-black border rounded-md w-full min-h-40", hasError && "border-red-600")}>
+          <div ref={quillRef} />
         </div>
       </FormControl>
       <FormMessage />
@@ -226,11 +234,10 @@ type PreviewTextFieldProps = {
   field: ControllerRenderProps<typeof sendAdminEmailSchema.infer, "preview" | "subject">;
   fieldState: ControllerFieldState;
   label: string;
-  onBlur: () => void;
   placeholder: string;
 };
 
-const PreviewTextField: FC<PreviewTextFieldProps> = ({ field, fieldState, label, onBlur, placeholder }) => (
+const PreviewTextField: FC<PreviewTextFieldProps> = ({ field, fieldState, label, placeholder }) => (
   <FormItem>
     <FormLabel className="required">{label}</FormLabel>
     <FormControl>
@@ -239,7 +246,6 @@ const PreviewTextField: FC<PreviewTextFieldProps> = ({ field, fieldState, label,
         aria-invalid={!!fieldState.error}
         autoComplete="off"
         className={cn(fieldState.error && "border-red-600")}
-        onBlur={onBlur}
         placeholder={placeholder}
         type="text"
       />
@@ -279,12 +285,21 @@ const SubmitButton: FC<SubmitButtonProps> = ({ isPending }) => (
   </div>
 );
 
+const renderSubjectField = ({ field, fieldState }: SendAdminEmailFieldRenderProps<"subject">) => (
+  <PreviewTextField field={field} fieldState={fieldState} label="Subject" placeholder="Interesting email subject" />
+);
+
+const renderPreviewField = ({ field, fieldState }: SendAdminEmailFieldRenderProps<"preview">) => (
+  <PreviewTextField field={field} fieldState={fieldState} label="Preview" placeholder="Helpful email preview text" />
+);
+
 type CustomEmailFieldsProps = {
   control: Control<typeof sendAdminEmailSchema.infer>;
   emailType: (typeof AdminEmailType)[number];
   onBodyChange: (html: string) => void;
-  onPreviewBlur: () => void;
   previewPayload: { body: string; preview: string; subject: string };
+  sendTo: (typeof AdminEmailTo)[number] | undefined;
+  userEmail: string | null | undefined;
   userFirstName: string | null | undefined;
 };
 
@@ -292,46 +307,21 @@ const CustomEmailFields: FC<CustomEmailFieldsProps> = ({
   control,
   emailType,
   onBodyChange,
-  onPreviewBlur,
   previewPayload,
+  sendTo,
+  userEmail,
   userFirstName,
 }) => {
-  const renderSubjectField = useCallback(
-    ({ field, fieldState }: SendAdminEmailFieldRenderProps<"subject">) => (
-      <PreviewTextField
-        field={field}
-        fieldState={fieldState}
-        label="Subject"
-        onBlur={onPreviewBlur}
-        placeholder="Interesting email subject"
-      />
-    ),
-    [onPreviewBlur],
-  );
-
-  const renderPreviewField = useCallback(
-    ({ field, fieldState }: SendAdminEmailFieldRenderProps<"preview">) => (
-      <PreviewTextField
-        field={field}
-        fieldState={fieldState}
-        label="Preview"
-        onBlur={onPreviewBlur}
-        placeholder="Helpful email preview text"
-      />
-    ),
-    [onPreviewBlur],
-  );
-
   const renderBodyField = useCallback(
-    ({ fieldState }: SendAdminEmailFieldRenderProps<"body">) => (
-      <BodyField hasError={!!fieldState.error} onBlur={onPreviewBlur} onBodyChange={onBodyChange} />
+    ({ field, fieldState }: SendAdminEmailFieldRenderProps<"body">) => (
+      <BodyField hasError={!!fieldState.error} onBodyChange={onBodyChange} value={field.value} />
     ),
-    [onBodyChange, onPreviewBlur],
+    [onBodyChange],
   );
 
   return (
     <>
-      <div className="grid">
+      <div className="grid content-start gap-4">
         <FormField control={control} name="subject" render={renderSubjectField} />
 
         <FormField control={control} name="preview" render={renderPreviewField} />
@@ -339,7 +329,13 @@ const CustomEmailFields: FC<CustomEmailFieldsProps> = ({
         <FormField control={control} name="body" render={renderBodyField} />
       </div>
 
-      <PreviewAdminEmail emailType={emailType} payload={previewPayload} userFirstName={userFirstName ?? "USER"} />
+      <PreviewAdminEmail
+        emailType={emailType}
+        payload={previewPayload}
+        sendTo={sendTo}
+        userEmail={userEmail}
+        userFirstName={userFirstName}
+      />
     </>
   );
 };
@@ -363,7 +359,7 @@ const SendAdminEmails: FC = () => {
   const preview = useWatch({ control: form.control, name: "preview" });
   const body = useWatch({ control: form.control, name: "body" });
   const userFirstName = useWatch({ control: form.control, name: "userFirstName" });
-  const [previewPayload, setPreviewPayload] = useState({ body, preview, subject });
+  const userEmail = useWatch({ control: form.control, name: "userEmail" });
   const { executeAsync, isPending } = useAction(sendAdminEmail, {
     onError: onActionError,
     onSuccess: ({ data }) => {
@@ -378,10 +374,6 @@ const SendAdminEmails: FC = () => {
       form.reset();
     },
   });
-
-  const updatePreview = useCallback((): void => {
-    setPreviewPayload({ body, preview, subject });
-  }, [body, preview, subject]);
 
   const onSubmit: SubmitHandler<typeof sendAdminEmailSchema.infer> = (values) => {
     const toastId = toast.loading("Sending email...", {
@@ -414,8 +406,9 @@ const SendAdminEmails: FC = () => {
                   control={form.control}
                   emailType={emailType}
                   onBodyChange={setBody}
-                  onPreviewBlur={updatePreview}
-                  previewPayload={previewPayload}
+                  previewPayload={{ body, preview, subject }}
+                  sendTo={sendTo}
+                  userEmail={userEmail}
                   userFirstName={userFirstName}
                 />
               )}

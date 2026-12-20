@@ -1,13 +1,11 @@
 "use server";
 
 import { db } from "@nfl-pool-monorepo/db/src/kysely";
-import { sendCustomEmail } from "@nfl-pool-monorepo/transactional/emails/custom";
+import { getBrowserLink } from "@nfl-pool-monorepo/transactional/emails";
+import { renderCustomEmail, sendCustomEmail } from "@nfl-pool-monorepo/transactional/emails/custom";
 import { sendInterestEmail } from "@nfl-pool-monorepo/transactional/emails/interest";
-import {
-  getHtml as getCustomHtml,
-  getPlainText as getCustomPlainText,
-} from "@nfl-pool-monorepo/transactional/emails/templates/CustomEmail";
 
+import type { AdminEmailTo } from "@/lib/constants";
 import { ActionError, actionClient, adminActionClient } from "@/lib/safe-action";
 import { emailPreviewSchema, sendAdminEmailSchema, serverActionResultSchema } from "@/lib/validation";
 import "server-only";
@@ -16,39 +14,80 @@ import { type } from "arktype";
 
 import { getCurrentSession } from "../loaders/sessions";
 
+type Recipient = { UserEmail: string | null; UserFirstName: string | null };
+
+const getRecipients = async ({
+  sendTo,
+  userEmail,
+  userFirstName,
+}: {
+  sendTo: (typeof AdminEmailTo)[number];
+  userEmail: string | null;
+  userFirstName: string | null;
+}): Promise<Recipient[]> => {
+  if (sendTo === "All") {
+    return db
+      .selectFrom("Users")
+      .select(["UserEmail", "UserFirstName"])
+      .where("UserCommunicationsOptedOut", "=", 0)
+      .execute();
+  }
+
+  if (sendTo === "New") {
+    return [{ UserEmail: userEmail, UserFirstName: userFirstName }];
+  }
+
+  if (sendTo === "Registered") {
+    return db
+      .selectFrom("Users")
+      .select(["UserEmail", "UserFirstName"])
+      .where("UserCommunicationsOptedOut", "=", 0)
+      .where("UserDoneRegistering", "=", 1)
+      .execute();
+  }
+
+  if (sendTo === "Unregistered") {
+    return db
+      .selectFrom("Users")
+      .select(["UserEmail", "UserFirstName"])
+      .where("UserCommunicationsOptedOut", "=", 0)
+      .where("UserDoneRegistering", "=", 0)
+      .execute();
+  }
+
+  const exhaustiveCheck: never = sendTo;
+
+  throw new ActionError(`Unhandled sendTo value: ${exhaustiveCheck}`);
+};
+
 export const getEmailPreview = adminActionClient
   .inputSchema(emailPreviewSchema)
   .outputSchema(serverActionResultSchema)
   .action(async ({ parsedInput }) => {
-    const { emailType, subject, body, preview, userFirstName } = parsedInput;
+    const { emailType, subject, body, preview, sendTo, userEmail = null, userFirstName = null } = parsedInput;
 
     if (emailType !== "Custom") {
       throw new ActionError(`Invalid email type: ${emailType}`);
     }
 
-    const [html, text] = await Promise.all([
-      getCustomHtml({
-        browserLink: "",
-        html: body,
-        preview,
-        subject,
-        unsubscribeLink: "",
-        userFirstName,
-      }),
-      getCustomPlainText({
-        browserLink: "",
-        html: body,
-        preview,
-        subject,
-        unsubscribeLink: "",
-        userFirstName,
-      }),
-    ]);
+    // The preview is the email its first recipient gets, built by the same code that sends it
+    const recipients = sendTo ? await getRecipients({ sendTo, userEmail, userFirstName }) : [];
+    const to = recipients[0] ?? { UserEmail: null, UserFirstName: null };
+    const { fullSubject, html, props, text } = await renderCustomEmail({
+      body,
+      // The real link holds the id of an email that exists only once it is sent
+      browserLink: getBrowserLink("preview"),
+      preview,
+      subject,
+      to,
+    });
 
     return {
       metadata: {
         html,
-        subject,
+        recipientCount: recipients.length,
+        recipientName: props.userFirstName,
+        subject: fullSubject,
         text,
       },
       status: "Success",
@@ -60,36 +99,8 @@ export const sendAdminEmail = adminActionClient
   .outputSchema(serverActionResultSchema)
   .action(async ({ parsedInput }) => {
     const { emailType, preview, sendTo, subject, body, userFirstName, userEmail } = parsedInput;
-    let users: { UserEmail: string | null; UserFirstName: string | null }[] = [];
+    const users = await getRecipients({ sendTo, userEmail, userFirstName });
     const promises: Promise<void>[] = [];
-
-    if (sendTo === "All") {
-      users = await db
-        .selectFrom("Users")
-        .select(["UserEmail", "UserFirstName"])
-        .where("UserCommunicationsOptedOut", "=", 0)
-        .execute();
-    } else if (sendTo === "New") {
-      users = [{ UserEmail: userEmail, UserFirstName: userFirstName }];
-    } else if (sendTo === "Registered") {
-      users = await db
-        .selectFrom("Users")
-        .select(["UserEmail", "UserFirstName"])
-        .where("UserCommunicationsOptedOut", "=", 0)
-        .where("UserDoneRegistering", "=", 1)
-        .execute();
-    } else if (sendTo === "Unregistered") {
-      users = await db
-        .selectFrom("Users")
-        .select(["UserEmail", "UserFirstName"])
-        .where("UserCommunicationsOptedOut", "=", 0)
-        .where("UserDoneRegistering", "=", 0)
-        .execute();
-    } else {
-      const exhaustiveCheck: never = sendTo;
-
-      throw new ActionError(`Unhandled sendTo value: ${exhaustiveCheck}`);
-    }
 
     for (const to of users) {
       if (emailType === "Custom") {

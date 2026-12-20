@@ -25,3 +25,25 @@ export const getPreviewAvailability = ({
     canPreviewText,
   };
 };
+
+type PreviewContent = {
+  html: string;
+  recipientNote: string;
+  subject: string;
+  text: string;
+};
+
+/** The last preview from the server, with every part blanked whose fields have since been emptied. */
+export const getVisiblePreview = (
+  content: PreviewContent,
+  payload: { body: string; preview: string; subject: string },
+): PreviewContent => {
+  const { canPreviewHtml, canPreviewSubject, canPreviewText } = getPreviewAvailability(payload);
+
+  return {
+    html: canPreviewHtml ? content.html : "",
+    recipientNote: canPreviewHtml ? content.recipientNote : "",
+    subject: canPreviewSubject ? content.subject : "",
+    text: canPreviewText ? content.text : "",
+  };
+};

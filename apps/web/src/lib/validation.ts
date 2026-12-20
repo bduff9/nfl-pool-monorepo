@@ -97,8 +97,10 @@ export const emailPreviewSchema = type({
   body: type("string").pipe((s) => s.trim()),
   emailType: type.enumerated(...AdminEmailType),
   preview: type("string").pipe((s) => s.trim()),
+  "sendTo?": type.enumerated(...AdminEmailTo).or("undefined"),
   subject: type("string").pipe((s) => s.trim()),
-  userFirstName: type("string").pipe((s) => s.trim()),
+  "userEmail?": "string | null | undefined",
+  "userFirstName?": type("string | null | undefined").pipe((v) => (typeof v === "string" ? v.trim() : v)),
 });
 
 export const finishRegistrationSchema = type({
