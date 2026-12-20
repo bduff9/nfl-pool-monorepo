@@ -293,12 +293,14 @@ export class CdkStackProd extends Stack {
       // invocation's REPORT line via a log metric filter instead. The pattern names every field up to "Max Memory
       // Used" and ends with "...", so it anchors on the start of the REPORT line and ignores whatever follows. That
       // way warm runs, cold starts (trailing "Init Duration") and timeouts (trailing "Status: timeout") all count.
+      const functionLogGroup =
+        logGroup ?? logs.LogGroup.fromLogGroupName(this, `${functionName}LogGroup`, `/aws/lambda/${functionName}`);
+
       const memoryMetricFilter = new logs.MetricFilter(this, `${functionName}MemoryMetricFilter`, {
         filterPattern: logs.FilterPattern.literal(
           "[report=REPORT, requestIdLabel, requestId, durationLabel, duration, durationUnit, billed, billedDurationLabel, billedDuration, billedUnit, memory, sizeLabel, memorySize, sizeUnit, max=Max, memoryLabel, usedLabel, memUsed, ...]",
         ),
-        logGroup:
-          logGroup ?? logs.LogGroup.fromLogGroupName(this, `${functionName}LogGroup`, `/aws/lambda/${functionName}`),
+        logGroup: functionLogGroup,
         metricName: `${functionName}MaxMemoryMB`,
         metricNamespace: "NFLPool/Lambda",
         metricValue: "$memUsed",
@@ -313,6 +315,29 @@ export class CdkStackProd extends Stack {
         treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
       });
       memoryAlarm.addAlarmAction(new cloudwatchActions.SnsAction(alertsTopic));
+
+      // The live updater catches a failure per game so one bad game cannot stop the rest, which means the
+      // invocation still succeeds and the errors alarm above never fires. In December 2026 a rejected database
+      // write went unnoticed for a week that way, so alarm on the caught-failure and database-error log lines too.
+      if (fn === liveGameUpdaterProd) {
+        const loggedErrorsMetricFilter = new logs.MetricFilter(this, `${functionName}LoggedErrorsMetricFilter`, {
+          filterPattern: logs.FilterPattern.anyTerm("Failed to process game update", "Kysely error"),
+          logGroup: functionLogGroup,
+          metricName: `${functionName}LoggedErrors`,
+          metricNamespace: "NFLPool/Lambda",
+          metricValue: "1",
+        });
+
+        const loggedErrorsAlarm = new cloudwatch.Alarm(this, `${functionName}LoggedErrorsAlarm`, {
+          alarmDescription: `${functionName} logged a database error or failed to process a game, although the invocation itself succeeded. Scores or standings may be stale. Check logs at /aws/lambda/${functionName}.`,
+          alarmName: `nfl-pool-prod-${functionName}-logged-errors`,
+          evaluationPeriods: 1,
+          metric: loggedErrorsMetricFilter.metric({ period: Duration.minutes(5), statistic: cloudwatch.Stats.SUM }),
+          threshold: 1,
+          treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        });
+        loggedErrorsAlarm.addAlarmAction(new cloudwatchActions.SnsAction(alertsTopic));
+      }
     }
   }
 }
