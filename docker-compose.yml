@@ -3,6 +3,9 @@ services:
     image: mysql:8.0.26
     platform: linux/amd64
     container_name: nfl-pool-mysql
+    # Same SQL mode as production. The image default adds ONLY_FULL_GROUP_BY, which rejects the standings SQL that
+    # production accepts, so that path could not be rehearsed locally.
+    command: --sql-mode=IGNORE_SPACE,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
     restart: always
     environment:
       MYSQL_ROOT_PASSWORD: root
