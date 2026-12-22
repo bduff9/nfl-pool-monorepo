@@ -25,7 +25,7 @@ describe("recap queries", () => {
     const { sql, parameters } = finalGameWinnersQuery(db, 6).compile();
 
     expect(sql).toBe(
-      "select `g`.`GameID`, `g`.`WinnerTeamID`, `t`.`TeamCity`, `t`.`TeamName` from `Games` as `g` inner join `Teams` as `t` on `t`.`TeamID` = `g`.`WinnerTeamID` where `g`.`GameWeek` = ? and `g`.`GameDeleted` is null and `g`.`GameStatus` = ?",
+      "select `g`.`GameID`, `g`.`WinnerTeamID`, `t`.`TeamCity`, `t`.`TeamName`, `t`.`TeamShortName`, `h`.`TeamName` as `HomeTeamName`, `v`.`TeamName` as `VisitorTeamName` from `Games` as `g` inner join `Teams` as `t` on `t`.`TeamID` = `g`.`WinnerTeamID` inner join `Teams` as `h` on `h`.`TeamID` = `g`.`HomeTeamID` inner join `Teams` as `v` on `v`.`TeamID` = `g`.`VisitorTeamID` where `g`.`GameWeek` = ? and `g`.`GameDeleted` is null and `g`.`GameStatus` = ?",
     );
     expect(parameters).toEqual([6, "Final"]);
   });

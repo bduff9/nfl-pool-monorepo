@@ -9,7 +9,10 @@ export const finalGameWinnersQuery = (db: Kysely<DB>, week: number) =>
   db
     .selectFrom("Games as g")
     .innerJoin("Teams as t", "t.TeamID", "g.WinnerTeamID")
-    .select(["g.GameID", "g.WinnerTeamID", "t.TeamCity", "t.TeamName"])
+    .innerJoin("Teams as h", "h.TeamID", "g.HomeTeamID")
+    .innerJoin("Teams as v", "v.TeamID", "g.VisitorTeamID")
+    .select(["g.GameID", "g.WinnerTeamID", "t.TeamCity", "t.TeamName", "t.TeamShortName"])
+    .select(["h.TeamName as HomeTeamName", "v.TeamName as VisitorTeamName"])
     .where("g.GameWeek", "=", week)
     .where("g.GameDeleted", "is", null)
     .where("g.GameStatus", "=", "Final");

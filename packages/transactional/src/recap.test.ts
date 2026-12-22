@@ -27,8 +27,37 @@ const SCORES = [
   score(3, "Cy", 2, 1, 90),
 ];
 const WINNERS = [
-  { GameID: 10, TeamCity: "New York", TeamName: "Jets", WinnerTeamID: 7 },
-  { GameID: 11, TeamCity: "Kansas City", TeamName: "Chiefs", WinnerTeamID: 8 },
+  {
+    GameID: 10,
+    HomeTeamName: "Jets",
+    TeamCity: "New York",
+    TeamName: "Jets",
+    TeamShortName: "NYJ",
+    VisitorTeamName: "Bills",
+    WinnerTeamID: 7,
+  },
+  {
+    GameID: 11,
+    HomeTeamName: "Raiders",
+    TeamCity: "Kansas City",
+    TeamName: "Chiefs",
+    TeamShortName: "KC",
+    VisitorTeamName: "Chiefs",
+    WinnerTeamID: 8,
+  },
+];
+const TIE = {
+  GameID: 12,
+  HomeTeamName: "Packers",
+  TeamCity: "Tie",
+  TeamName: "",
+  TeamShortName: "TIE",
+  VisitorTeamName: "Bears",
+  WinnerTeamID: 32,
+};
+const TIE_COUNTS = [
+  { GameID: 12, picks: 6, TeamID: 20 },
+  { GameID: 12, picks: 4, TeamID: 21 },
 ];
 const COUNTS = [
   { GameID: 10, picks: 1, TeamID: 7 },
@@ -50,7 +79,7 @@ describe("buildWeekRecap", () => {
   });
 
   it("finds the game whose winner the fewest people picked", () => {
-    expect(recap.upset).toEqual({ percent: 10, team: "New York Jets" });
+    expect(recap.upset).toEqual({ percent: 10, team: "New York Jets", tiedTeams: null });
   });
 
   it("ties the pick of the week", () => {
@@ -80,7 +109,13 @@ describe("buildWeekRecap", () => {
   it("scores a winner nobody picked as 0 percent and skips games without picks", () => {
     const { upset } = buildWeekRecap(2, SCORES, WINNERS, [{ GameID: 10, picks: 4, TeamID: 6 }], []);
 
-    expect(upset).toEqual({ percent: 0, team: "New York Jets" });
+    expect(upset).toEqual({ percent: 0, team: "New York Jets", tiedTeams: null });
+  });
+
+  it("names both teams when the biggest upset is a tied game", () => {
+    const { upset } = buildWeekRecap(2, SCORES, [...WINNERS, TIE], [...COUNTS, ...TIE_COUNTS], []);
+
+    expect(upset).toEqual({ percent: 0, team: "Tie ", tiedTeams: "Bears and Packers" });
   });
 });
 
@@ -104,6 +139,32 @@ describe("user recap", () => {
         "Pick of the week: 16 points on the Kansas City Chiefs from Bob B and Cy.",
       ]
     `);
+  });
+
+  it("says a tied game cost everyone instead of naming the Tie placeholder as a winner", () => {
+    const tied = buildWeekRecap(2, SCORES, [...WINNERS, TIE], [...COUNTS, ...TIE_COUNTS], CORRECT);
+    const user = getUserRecap(tied, 1);
+
+    expect(user && getRecapLines(user)).toContain(
+      "Biggest upset: the Bears and Packers tied, so every pick on that game lost.",
+    );
+  });
+
+  it("says no one picked a winner nobody chose instead of quoting 0 percent", () => {
+    const user = getUserRecap(buildWeekRecap(2, SCORES, WINNERS, [{ GameID: 10, picks: 4, TeamID: 6 }], CORRECT), 1);
+
+    expect(user && getRecapLines(user)).toContain(
+      "Biggest upset: the New York Jets won and no one in the pool picked them.",
+    );
+  });
+
+  it("gives the share that picked a tie when the pool allowed it", () => {
+    const counts = [...COUNTS, ...TIE_COUNTS, { GameID: 12, picks: 1, TeamID: 32 }];
+    const user = getUserRecap(buildWeekRecap(2, SCORES, [...WINNERS, TIE], counts, CORRECT), 1);
+
+    expect(user && getRecapLines(user)).toContain(
+      "Biggest upset: the Bears and Packers tied while only 9% of the pool picked a tie.",
+    );
   });
 
   it("words the push message", () => {

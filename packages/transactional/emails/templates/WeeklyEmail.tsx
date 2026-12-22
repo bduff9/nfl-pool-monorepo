@@ -163,7 +163,7 @@ WeeklyEmail.PreviewProps = {
     points: 87,
     rank: 3,
     topScore: 102,
-    upset: { percent: 12, team: "New York Jets" },
+    upset: { percent: 12, team: "New York Jets", tiedTeams: null },
     winners: ["Sam Smith"],
   },
   survivorUpdates: ["2 people went out, there are still 14 people left in the survivor pool"],

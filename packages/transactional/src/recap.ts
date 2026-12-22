@@ -11,7 +11,8 @@ type GameWinners = Awaited<ReturnType<typeof getFinalGameWinners>>;
 type PickCounts = Awaited<ReturnType<typeof getPickCounts>>;
 type CorrectPicks = Awaited<ReturnType<typeof getPickOfTheWeek>>;
 
-type Upset = { percent: number; team: string };
+// tiedTeams names both sides when the game ended level, since the "winner" is then the Tie placeholder team
+type Upset = { percent: number; team: string; tiedTeams: string | null };
 type PickOfTheWeek = { picks: { name: string; team: string }[]; points: number };
 
 export type UserRecap = {
@@ -68,13 +69,16 @@ const findBiggestUpset = (winners: GameWinners, counts: PickCounts): Upset | nul
       return {
         percent: Math.round(((winning?.picks ?? 0) / total) * 100),
         team: `${game.TeamCity} ${game.TeamName}`,
+        tiedTeams: game.TeamShortName === "TIE" ? `${game.VisitorTeamName} and ${game.HomeTeamName}` : null,
         total,
       };
     })
     .filter((game) => game.total > 0)
     .sort((a, b) => a.percent - b.percent);
 
-  return upsets[0] ? { percent: upsets[0].percent, team: upsets[0].team } : null;
+  const [upset] = upsets;
+
+  return upset ? { percent: upset.percent, team: upset.team, tiedTeams: upset.tiedTeams } : null;
 };
 
 const findPickOfTheWeek = (picks: CorrectPicks): PickOfTheWeek | null => {
@@ -167,8 +171,23 @@ const getMovementLine = ({ overallPreviousRank, overallRank }: UserRecap): strin
   return `${place}, ${direction} ${spots} ${spots === 1 ? "spot" : "spots"} from last week.`;
 };
 
-const getUpsetLine = (upset: Upset | null): string[] =>
-  upset ? [`Biggest upset: the ${upset.team} won while only ${upset.percent}% of the pool picked them.`] : [];
+const getTieLine = (tiedTeams: string, percent: number): string =>
+  percent === 0
+    ? `Biggest upset: the ${tiedTeams} tied, so every pick on that game lost.`
+    : `Biggest upset: the ${tiedTeams} tied while only ${percent}% of the pool picked a tie.`;
+
+const getWinLine = (team: string, percent: number): string =>
+  percent === 0
+    ? `Biggest upset: the ${team} won and no one in the pool picked them.`
+    : `Biggest upset: the ${team} won while only ${percent}% of the pool picked them.`;
+
+const getUpsetLine = (upset: Upset | null): string[] => {
+  if (!upset) {
+    return [];
+  }
+
+  return [upset.tiedTeams ? getTieLine(upset.tiedTeams, upset.percent) : getWinLine(upset.team, upset.percent)];
+};
 
 const getPickOfTheWeekLine = (pick: PickOfTheWeek | null): string[] =>
   pick
