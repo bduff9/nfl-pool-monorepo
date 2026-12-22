@@ -46,3 +46,6 @@ apps/web/e2e/.auth/
 
 # editor/tool state
 .serena/
+
+# Private reports with production details, kept local because this repository is public
+docs/reports/
